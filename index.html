@@ -501,56 +501,60 @@
         scanTimer = setInterval(runScanCycle, 30000);
       };
 
-      ws.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data.req_id && pendingReqs.has(data.req_id)) {
-            const p = pendingReqs.get(data.req_id);
-            pendingReqs.delete(data.req_id);
-            if (data.error) p.reject(new Error(data.error.message));
-            else p.resolve(data);
-          }
-        } catch {}
-      };
+      <div id="debugBanner" class="hidden mb-3 text-xs font-mono bg-rose-950/80 border border-rose-700 text-rose-200 rounded-lg p-3 break-all"></div>
+<script>
+  let retryCount = 0;
+  let retryTimer = null;
 
-      ws.onerror = () => {
-        setWsBadge("Error", "bg-rose-900 text-rose-300");
-        setStatus("WebSocket blocked or failed (check Wi-Fi/VPN).");
-      };
-
-      ws.onclose = () => {
-        clearInterval(pingTimer);
-        clearInterval(scanTimer);
-        if (running) {
-          setWsBadge("Disconnected", "bg-slate-800 text-slate-300");
-          setStatus("Connection closed.");
-          running = false;
-          document.getElementById("toggleBtn").textContent = "Start Scanner";
-          document.getElementById("toggleBtn").className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
-        }
-      };
+  function showFatalError(label, err) {
+    const msg = `${label}: ${err && err.message ? err.message : String(err || "unknown")}`;
+    const banner = document.getElementById("debugBanner");
+    if (banner) {
+      banner.textContent = msg;
+      banner.classList.remove("hidden");
     }
+    setStatus(msg);
+  }
 
-    function toggleScanner() {
-      const btn = document.getElementById("toggleBtn");
-      if (!running) {
-        running = true;
-        btn.textContent = "Stop Scanner";
-        btn.className = "px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 font-semibold text-sm";
-        connectAndStart();
+  window.addEventListener("error", (e) => {
+    showFatalError("JS Error", e.error || e.message);
+  });
+
+  window.addEventListener("unhandledrejection", (e) => {
+    showFatalError("Promise Error", e.reason);
+  });
+
+  function attachSocketHandlers(socket) {
+    socket.onerror = () => {
+      setWsBadge("Error", "bg-rose-900 text-rose-300");
+      showFatalError("WS Error", "Handshake blocked or TLS reset (check VPN/ISP)");
+    };
+
+    socket.onclose = (ev) => {
+      clearInterval(pingTimer);
+      clearInterval(scanTimer);
+      const reason = ev.reason ? ` (${ev.reason})` : "";
+      const detail = `Closed code ${ev.code}${reason}`;
+      setWsBadge("Disconnected", "bg-slate-800 text-slate-300");
+      setStatus(detail);
+
+      if (running && retryCount < 3) {
+        const delayMs = [5000, 15000, 30000][retryCount] || 30000;
+        retryCount += 1;
+        setStatus(`${detail} — retrying in ${delayMs / 1000}s (${retryCount}/3)...`);
+        retryTimer = setTimeout(connectAndStart, delayMs);
       } else {
         running = false;
-        btn.textContent = "Start Scanner";
-        btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
-        clearInterval(pingTimer);
-        clearInterval(scanTimer);
-        if (ws) ws.close();
-        setWsBadge("Stopped", "bg-slate-800 text-slate-300");
-        setStatus("Scanner stopped.");
+        retryCount = 0;
+        const btn = document.getElementById("toggleBtn");
+        if (btn) {
+          btn.textContent = "Start Scanner";
+          btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+        }
       }
-    }
+    };
+  }
+</script>
 
-    loadSettings();
-  </script>
 </body>
 </html>
