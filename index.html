@@ -99,6 +99,8 @@
 
     <!-- Scanner Tab -->
     <section id="panel-scanner" class="space-y-4">
+      <div id="debugBanner" class="hidden text-xs font-mono bg-rose-950/80 border border-rose-700 text-rose-200 rounded-lg p-3 break-all"></div>
+
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <button id="toggleBtn" onclick="toggleScanner()" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm">
@@ -137,10 +139,38 @@
     let running = false;
     let scanTimer = null;
     let pingTimer = null;
+    let retryTimer = null;
+    let retryCount = 0;
     let reqCounter = 1;
     let pendingReqs = new Map();
     let lastSignalEpoch = {};
     let signals = [];
+
+    function showFatalError(label, err) {
+      const msg = `${label}: ${err && err.message ? err.message : String(err || "unknown")}`;
+      const banner = document.getElementById("debugBanner");
+      if (banner) {
+        banner.textContent = msg;
+        banner.classList.remove("hidden");
+      }
+      setStatus(msg);
+    }
+
+    function clearFatalError() {
+      const banner = document.getElementById("debugBanner");
+      if (banner) {
+        banner.textContent = "";
+        banner.classList.add("hidden");
+      }
+    }
+
+    window.addEventListener("error", (e) => {
+      showFatalError("JS Error", e.error || e.message);
+    });
+
+    window.addEventListener("unhandledrejection", (e) => {
+      showFatalError("Promise Error", e.reason);
+    });
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -192,7 +222,9 @@
         if (c.atrMult) document.getElementById("atrMult").value = c.atrMult;
         if (c.rrRatio) document.getElementById("rrRatio").value = c.rrRatio;
         document.getElementById("autoSend").checked = Boolean(c.autoSend);
-      } catch {}
+      } catch (e) {
+        showFatalError("Settings Load Error", e);
+      }
     }
 
     function clearSettings() {
@@ -219,19 +251,19 @@
         });
         if (!res.ok) {
           const err = await res.text();
-          showToast("Telegram error: " + err.slice(0, 80));
+          showFatalError("Telegram HTTP", `${res.status} ${err.slice(0, 120)}`);
           return false;
         }
         return true;
       } catch (e) {
-        showToast("Telegram request failed: " + e.message);
+        showFatalError("Telegram Fetch", e);
         return false;
       }
     }
 
     async function testTelegram() {
       saveSettings();
-      const ok = await sendTelegram("✅ *SignalPulse Connected*\nLive GitHub Pages alert test succeeded.");
+      const ok = await sendTelegram("✅ *SignalPulse Connected*\nLive alert test succeeded.");
       if (ok) showToast("Test alert sent to Telegram!");
     }
 
@@ -465,96 +497,144 @@
         try {
           await scanSymbol(sym);
         } catch (e) {
-          console.warn(sym, e.message);
+          showFatalError(`Scan ${sym}`, e);
         }
         await new Promise(r => setTimeout(r, 400));
       }
       if (running) setStatus(`Last scan: ${new Date().toLocaleTimeString()} (waiting 30s)`);
     }
 
-    function connectAndStart() {
-      const { derivAppId, derivToken } = getConfig();
-      if (!derivAppId) {
-        showTab("settings");
-        showToast("Enter your Deriv App ID first.");
-        return;
-      }
-      saveSettings();
-      setWsBadge("Connecting...", "bg-amber-900 text-amber-300");
-      setStatus("Connecting to Deriv WebSocket...");
-
-      ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(derivAppId)}`);
-
-      ws.onopen = async () => {
+    function attachSocketHandlers(socket) {
+      socket.onopen = async () => {
+        clearFatalError();
+        retryCount = 0;
         setWsBadge("Connected", "bg-emerald-900 text-emerald-300");
+
+        const { derivToken } = getConfig();
         if (derivToken) {
-          try { await wsRequest({ authorize: derivToken }); } catch (e) {
-            showToast("Token auth warning: " + e.message);
+          try {
+            await wsRequest({ authorize: derivToken });
+          } catch (e) {
+            showFatalError("Deriv Auth", e);
           }
         }
+
+        clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ ping: 1 }));
           }
         }, 45000);
+
+        clearInterval(scanTimer);
         runScanCycle();
         scanTimer = setInterval(runScanCycle, 30000);
       };
 
-      <div id="debugBanner" class="hidden mb-3 text-xs font-mono bg-rose-950/80 border border-rose-700 text-rose-200 rounded-lg p-3 break-all"></div>
+      socket.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.error && !data.req_id) {
+            showFatalError("Deriv API", data.error.message || JSON.stringify(data.error));
+          }
+          if (data.req_id && pendingReqs.has(data.req_id)) {
+            const p = pendingReqs.get(data.req_id);
+            pendingReqs.delete(data.req_id);
+            if (data.error) p.reject(new Error(data.error.message || JSON.stringify(data.error)));
+            else p.resolve(data);
+          }
+        } catch (e) {
+          showFatalError("WS Parse", e);
+        }
+      };
 
-  let retryCount = 0;
-  let retryTimer = null;
+      socket.onerror = () => {
+        setWsBadge("Error", "bg-rose-900 text-rose-300");
+        showFatalError("WS Error", "Handshake blocked, TLS reset, or invalid app_id (test 1089 & toggle VPN)");
+      };
 
-  function showFatalError(label, err) {
-    const msg = `${label}: ${err && err.message ? err.message : String(err || "unknown")}`;
-    const banner = document.getElementById("debugBanner");
-    if (banner) {
-      banner.textContent = msg;
-      banner.classList.remove("hidden");
+      socket.onclose = (ev) => {
+        clearInterval(pingTimer);
+        clearInterval(scanTimer);
+        for (const [, p] of pendingReqs) {
+          p.reject(new Error(`Socket closed (${ev.code})`));
+        }
+        pendingReqs.clear();
+
+        const reason = ev.reason ? ` (${ev.reason})` : "";
+        const detail = `Closed code ${ev.code}${reason}`;
+        setWsBadge("Disconnected", "bg-slate-800 text-slate-300");
+
+        if (running && retryCount < 3) {
+          const delayMs = [5000, 15000, 30000][retryCount] || 30000;
+          retryCount += 1;
+          showFatalError("WS Close", `${detail} — retrying in ${delayMs / 1000}s (${retryCount}/3)`);
+          retryTimer = setTimeout(connectAndStart, delayMs);
+        } else {
+          running = false;
+          retryCount = 0;
+          setStatus(detail);
+          const btn = document.getElementById("toggleBtn");
+          if (btn) {
+            btn.textContent = "Start Scanner";
+            btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+          }
+        }
+      };
     }
-    setStatus(msg);
-  }
 
-  window.addEventListener("error", (e) => {
-    showFatalError("JS Error", e.error || e.message);
-  });
+    function connectAndStart() {
+      const { derivAppId } = getConfig();
+      if (!derivAppId) {
+        running = false;
+        const btn = document.getElementById("toggleBtn");
+        btn.textContent = "Start Scanner";
+        btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+        showTab("settings");
+        showToast("Enter your Deriv App ID first.");
+        return;
+      }
 
-  window.addEventListener("unhandledrejection", (e) => {
-    showFatalError("Promise Error", e.reason);
-  });
+      clearTimeout(retryTimer);
+      saveSettings();
+      setWsBadge("Connecting...", "bg-amber-900 text-amber-300");
+      setStatus("Connecting to Deriv WebSocket...");
 
-  function attachSocketHandlers(socket) {
-    socket.onerror = () => {
-      setWsBadge("Error", "bg-rose-900 text-rose-300");
-      showFatalError("WS Error", "Handshake blocked or TLS reset (check VPN/ISP)");
-    };
+      try {
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          ws.close();
+        }
+        ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(derivAppId)}`);
+        attachSocketHandlers(ws);
+      } catch (e) {
+        showFatalError("WS Init", e);
+      }
+    }
 
-    socket.onclose = (ev) => {
-      clearInterval(pingTimer);
-      clearInterval(scanTimer);
-      const reason = ev.reason ? ` (${ev.reason})` : "";
-      const detail = `Closed code ${ev.code}${reason}`;
-      setWsBadge("Disconnected", "bg-slate-800 text-slate-300");
-      setStatus(detail);
-
-      if (running && retryCount < 3) {
-        const delayMs = [5000, 15000, 30000][retryCount] || 30000;
-        retryCount += 1;
-        setStatus(`${detail} — retrying in ${delayMs / 1000}s (${retryCount}/3)...`);
-        retryTimer = setTimeout(connectAndStart, delayMs);
+    function toggleScanner() {
+      const btn = document.getElementById("toggleBtn");
+      if (!running) {
+        running = true;
+        retryCount = 0;
+        clearFatalError();
+        btn.textContent = "Stop Scanner";
+        btn.className = "px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 font-semibold text-sm";
+        connectAndStart();
       } else {
         running = false;
         retryCount = 0;
-        const btn = document.getElementById("toggleBtn");
-        if (btn) {
-          btn.textContent = "Start Scanner";
-          btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
-        }
+        clearTimeout(retryTimer);
+        clearInterval(pingTimer);
+        clearInterval(scanTimer);
+        if (ws) ws.close();
+        btn.textContent = "Start Scanner";
+        btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+        setWsBadge("Stopped", "bg-slate-800 text-slate-300");
+        setStatus("Scanner stopped.");
       }
-    };
-  }
-</script>
+    }
 
+    loadSettings();
+  </script>
 </body>
 </html>
