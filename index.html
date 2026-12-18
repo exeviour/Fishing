@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SignalPulse — Live Deriv Scanner</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-3xl mx-auto p-4 pb-20">
+    <!-- Header -->
+    <header class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+      <div>
+        <h1 class="text-xl font-bold text-emerald-400">SignalPulse</h1>
+        <p class="text-xs text-slate-400">Live Deriv WebSocket + Telegram Alerts (Local Secrets Only)</p>
+      </div>
+      <span id="wsBadge" class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 font-medium">
+        Disconnected
+      </span>
+    </header>
+
+    <!-- Tabs -->
+    <div class="flex gap-2 mb-4">
+      <button onclick="showTab('scanner')" id="tab-scanner" class="px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white">
+        Scanner & Signals
+      </button>
+      <button onclick="showTab('settings')" id="tab-settings" class="px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300">
+        Settings & Keys
+      </button>
+    </div>
+
+    <!-- Settings Tab -->
+    <section id="panel-settings" class="hidden space-y-4 bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="text-xs text-amber-300 bg-amber-950/40 border border-amber-800/50 rounded-lg p-3">
+        Your keys are <strong>never</strong> in the HTML file. They are saved only in your browser's localStorage on this device.
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Deriv App ID</label>
+          <input id="derivAppId" type="text" placeholder="e.g. 1089 or your App ID"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Deriv API Token (Optional)</label>
+          <input id="derivToken" type="password" placeholder="Optional — for auth only"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Telegram Bot Token</label>
+          <input id="tgToken" type="password" placeholder="Paste your BotFather token"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Telegram Chat ID</label>
+          <input id="tgChatId" type="text" placeholder="e.g. 123456789"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Timeframe</label>
+          <select id="timeframe" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm">
+            <option value="60">1m (60s)</option>
+            <option value="300" selected>5m (300s)</option>
+            <option value="900">15m (900s)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">ATR SL Mult</label>
+          <input id="atrMult" type="number" step="0.1" value="1.5"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Risk:Reward</label>
+          <input id="rrRatio" type="number" step="0.1" value="2.0"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+        </div>
+      </div>
+
+      <label class="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+        <input id="autoSend" type="checkbox" class="accent-emerald-500 w-4 h-4" />
+        Auto-send signals & SL/TP hit alerts to Telegram
+      </label>
+
+      <div class="flex flex-wrap gap-2 pt-2">
+        <button onclick="saveSettings()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-sm font-medium">
+          Save Locally
+        </button>
+        <button onclick="testTelegram()" class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-medium">
+          Test Telegram Alert
+        </button>
+        <button onclick="clearSettings()" class="px-4 py-2 rounded-lg bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-sm font-medium">
+          Clear Saved Keys
+        </button>
+      </div>
+    </section>
+
+    <!-- Scanner Tab -->
+    <section id="panel-scanner" class="space-y-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <button id="toggleBtn" onclick="toggleScanner()" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm">
+            Start Scanner
+          </button>
+          <button onclick="clearSignals()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">
+            Clear Feed
+          </button>
+        </div>
+        <div id="statusText" class="text-xs text-slate-400">Idle — configure keys in Settings first.</div>
+      </div>
+
+      <!-- Signal Feed -->
+      <div id="signalFeed" class="space-y-3">
+        <div id="emptyState" class="text-center py-10 text-slate-500 text-sm bg-slate-900/50 border border-dashed border-slate-800 rounded-xl">
+          No signals yet. Tap <strong>Start Scanner</strong> to connect to Deriv live candles.
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-4 right-4 hidden max-w-xs bg-slate-800 border border-slate-600 text-slate-100 text-xs px-4 py-3 rounded-lg shadow-lg z-50"></div>
+
+  <script>
+    const SYMBOLS = [
+      "frxEURUSD", "frxGBPUSD", "frxUSDJPY",
+      "BOOM300N", "BOOM500", "BOOM1000",
+      "CRASH300N", "CRASH500", "CRASH1000",
+      "R_10", "R_25", "R_50", "R_75", "R_100",
+      "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V"
+    ];
+
+    const STORAGE_KEY = "signalpulse_config_v1";
+    let ws = null;
+    let running = false;
+    let scanTimer = null;
+    let pingTimer = null;
+    let reqCounter = 1;
+    let pendingReqs = new Map();
+    let lastSignalEpoch = {};
+    let signals = [];
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add("hidden"), 4000);
+    }
+
+    function showTab(tab) {
+      document.getElementById("panel-scanner").classList.toggle("hidden", tab !== "scanner");
+      document.getElementById("panel-settings").classList.toggle("hidden", tab !== "settings");
+      document.getElementById("tab-scanner").className = tab === "scanner"
+        ? "px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white"
+        : "px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300";
+      document.getElementById("tab-settings").className = tab === "settings"
+        ? "px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white"
+        : "px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300";
+    }
+
+    function getConfig() {
+      return {
+        derivAppId: document.getElementById("derivAppId").value.trim(),
+        derivToken: document.getElementById("derivToken").value.trim(),
+        tgToken: document.getElementById("tgToken").value.trim(),
+        tgChatId: document.getElementById("tgChatId").value.trim(),
+        timeframe: parseInt(document.getElementById("timeframe").value, 10) || 300,
+        atrMult: parseFloat(document.getElementById("atrMult").value) || 1.5,
+        rrRatio: parseFloat(document.getElementById("rrRatio").value) || 2.0,
+        autoSend: document.getElementById("autoSend").checked
+      };
+    }
+
+    function saveSettings() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(getConfig()));
+      showToast("Settings saved locally in this browser.");
+    }
+
+    function loadSettings() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const c = JSON.parse(raw);
+        if (c.derivAppId) document.getElementById("derivAppId").value = c.derivAppId;
+        if (c.derivToken) document.getElementById("derivToken").value = c.derivToken;
+        if (c.tgToken) document.getElementById("tgToken").value = c.tgToken;
+        if (c.tgChatId) document.getElementById("tgChatId").value = c.tgChatId;
+        if (c.timeframe) document.getElementById("timeframe").value = String(c.timeframe);
+        if (c.atrMult) document.getElementById("atrMult").value = c.atrMult;
+        if (c.rrRatio) document.getElementById("rrRatio").value = c.rrRatio;
+        document.getElementById("autoSend").checked = Boolean(c.autoSend);
+      } catch {}
+    }
+
+    function clearSettings() {
+      localStorage.removeItem(STORAGE_KEY);
+      document.getElementById("derivAppId").value = "";
+      document.getElementById("derivToken").value = "";
+      document.getElementById("tgToken").value = "";
+      document.getElementById("tgChatId").value = "";
+      document.getElementById("autoSend").checked = false;
+      showToast("All saved keys cleared from this browser.");
+    }
+
+    async function sendTelegram(text) {
+      const { tgToken, tgChatId } = getConfig();
+      if (!tgToken || !tgChatId) {
+        showToast("Missing Telegram Bot Token or Chat ID.");
+        return false;
+      }
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: tgChatId, text, parse_mode: "Markdown" })
+        });
+        if (!res.ok) {
+          const err = await res.text();
+          showToast("Telegram error: " + err.slice(0, 80));
+          return false;
+        }
+        return true;
+      } catch (e) {
+        showToast("Telegram request failed: " + e.message);
+        return false;
+      }
+    }
+
+    async function testTelegram() {
+      saveSettings();
+      const ok = await sendTelegram("✅ *SignalPulse Connected*\nLive GitHub Pages alert test succeeded.");
+      if (ok) showToast("Test alert sent to Telegram!");
+    }
+
+    function setWsBadge(text, colorClass) {
+      const b = document.getElementById("wsBadge");
+      b.textContent = text;
+      b.className = `text-xs px-2.5 py-1 rounded-full font-medium ${colorClass}`;
+    }
+
+    function setStatus(text) {
+      document.getElementById("statusText").textContent = text;
+    }
+
+    function wsRequest(payload) {
+      return new Promise((resolve, reject) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          return reject(new Error("WebSocket not open"));
+        }
+        const id = reqCounter++;
+        payload.req_id = id;
+        pendingReqs.set(id, { resolve, reject });
+        ws.send(JSON.stringify(payload));
+        setTimeout(() => {
+          if (pendingReqs.has(id)) {
+            pendingReqs.delete(id);
+            reject(new Error("Request timeout"));
+          }
+        }, 12000);
+      });
+    }
+
+    function calcEMA(values, period) {
+      const k = 2 / (period + 1);
+      const out = [values[0]];
+      for (let i = 1; i < values.length; i++) {
+        out.push(values[i] * k + out[i - 1] * (1 - k));
+      }
+      return out;
+    }
+
+    function calcRSI(closes, period = 14) {
+      let gains = 0, losses = 0;
+      for (let i = 1; i <= period; i++) {
+        const diff = closes[i] - closes[i - 1];
+        if (diff >= 0) gains += diff; else losses -= diff;
+      }
+      let avgGain = gains / period;
+      let avgLoss = losses / period;
+      for (let i = period + 1; i < closes.length; i++) {
+        const diff = closes[i] - closes[i - 1];
+        avgGain = (avgGain * (period - 1) + (diff > 0 ? diff : 0)) / period;
+        avgLoss = (avgLoss * (period - 1) + (diff < 0 ? -diff : 0)) / period;
+      }
+      if (avgLoss === 0) return 100;
+      const rs = avgGain / avgLoss;
+      return 100 - (100 / (1 + rs));
+    }
+
+    function calcATR(candles, period = 14) {
+      const trs = [];
+      for (let i = 1; i < candles.length; i++) {
+        const c = candles[i], p = candles[i - 1];
+        trs.push(Math.max(
+          c.high - c.low,
+          Math.abs(c.high - p.close),
+          Math.abs(c.low - p.close)
+        ));
+      }
+      const slice = trs.slice(-period);
+      return slice.reduce((a, b) => a + b, 0) / slice.length;
+    }
+
+    function checkOpenSignals(symbol, price) {
+      const { autoSend } = getConfig();
+      for (const s of signals) {
+        if (s.symbol !== symbol || s.status !== "OPEN") continue;
+        let hit = null;
+        if (s.side === "BUY") {
+          if (price <= s.sl) hit = "SL HIT";
+          else if (price >= s.tp) hit = "TP HIT";
+        } else {
+          if (price >= s.sl) hit = "SL HIT";
+          else if (price <= s.tp) hit = "TP HIT";
+        }
+        if (hit) {
+          s.status = hit;
+          s.hitPrice = price;
+          renderSignals();
+          const icon = hit === "TP HIT" ? "🎯" : "🛑";
+          showToast(`${icon} ${symbol} ${hit} @ ${price.toFixed(5)}`);
+          if (autoSend) {
+            sendTelegram(`${icon} *${hit} — ${symbol}*\nSide: \`${s.side}\`\nHit Price: \`${price.toFixed(5)}\``);
+          }
+        }
+      }
+    }
+
+    function addSignal(sig) {
+      signals.unshift(sig);
+      if (signals.length > 30) signals.pop();
+      renderSignals();
+
+      const { autoSend } = getConfig();
+      const icon = sig.side === "BUY" ? "🟢" : "🔴";
+      showToast(`${icon} ${sig.side} ${sig.symbol} @ ${sig.entry.toFixed(5)}`);
+      if (autoSend) sendTelegram(formatSignalText(sig));
+    }
+
+    function formatSignalText(s) {
+      const icon = s.side === "BUY" ? "🟢" : "🔴";
+      return `${icon} *${s.side} SIGNAL — ${s.symbol}*\nTimeframe: \`${s.timeframe}s\`\nEntry: \`${s.entry.toFixed(5)}\`\nStop Loss: \`${s.sl.toFixed(5)}\`\nTake Profit: \`${s.tp.toFixed(5)}\`\nRSI(14): \`${s.rsi.toFixed(1)}\` | ATR(14): \`${s.atr.toFixed(5)}\``;
+    }
+
+    function manualSend(idx) {
+      const s = signals[idx];
+      if (!s) return;
+      sendTelegram(formatSignalText(s)).then(ok => {
+        if (ok) showToast(`Sent ${s.symbol} to Telegram.`);
+      });
+    }
+
+    function clearSignals() {
+      signals = [];
+      renderSignals();
+    }
+
+    function renderSignals() {
+      const feed = document.getElementById("signalFeed");
+      const empty = document.getElementById("emptyState");
+      if (!signals.length) {
+        feed.innerHTML = "";
+        feed.appendChild(empty);
+        return;
+      }
+      feed.innerHTML = signals.map((s, i) => {
+        const badge = s.status === "TP HIT"
+          ? `<span class="text-xs px-2 py-0.5 rounded bg-emerald-900 text-emerald-300">TP HIT 🎯</span>`
+          : s.status === "SL HIT"
+            ? `<span class="text-xs px-2 py-0.5 rounded bg-rose-900 text-rose-300">SL HIT 🛑</span>`
+            : `<span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300">OPEN</span>`;
+        const sideColor = s.side === "BUY" ? "text-emerald-400" : "text-rose-400";
+        return `
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2">
+                <span class="font-bold text-sm ${sideColor}">${s.side}</span>
+                <span class="font-semibold text-sm">${s.symbol}</span>
+                ${badge}
+              </div>
+              <span class="text-[11px] text-slate-500">${s.time}</span>
+            </div>
+            <div class="grid grid-cols-3 gap-2 text-xs text-slate-300 mb-2">
+              <div>Entry: <span class="font-mono text-white">${s.entry.toFixed(5)}</span></div>
+              <div>SL: <span class="font-mono text-rose-300">${s.sl.toFixed(5)}</span></div>
+              <div>TP: <span class="font-mono text-emerald-300">${s.tp.toFixed(5)}</span></div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>RSI: ${s.rsi.toFixed(1)} • ATR: ${s.atr.toFixed(5)} • ${s.timeframe}s</span>
+              <button onclick="manualSend(${i})" class="px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white">
+                Send to Telegram
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function scanSymbol(symbol) {
+      const { timeframe, atrMult, rrRatio } = getConfig();
+      const resp = await wsRequest({
+        ticks_history: symbol,
+        style: "candles",
+        granularity: timeframe,
+        count: 60,
+        end: "latest"
+      });
+      const candles = (resp.candles || []).map(c => ({
+        epoch: c.epoch,
+        open: parseFloat(c.open),
+        high: parseFloat(c.high),
+        low: parseFloat(c.low),
+        close: parseFloat(c.close)
+      }));
+      if (candles.length < 30) return;
+
+      const latest = candles[candles.length - 1];
+      checkOpenSignals(symbol, latest.close);
+
+      const closed = candles.slice(0, -1);
+      const closes = closed.map(c => c.close);
+      const emaFast = calcEMA(closes, 9);
+      const emaSlow = calcEMA(closes, 21);
+      const rsi = calcRSI(closes.slice(-30), 14);
+      const atr = calcATR(closed, 14);
+
+      const len = closed.length;
+      const prevF = emaFast[len - 2], prevS = emaSlow[len - 2];
+      const currF = emaFast[len - 1], currS = emaSlow[len - 1];
+      const epoch = closed[len - 1].epoch;
+
+      if (lastSignalEpoch[symbol] === epoch) return;
+
+      if (prevF <= prevS && currF > currS && rsi < 70) {
+        const entry = closed[len - 1].close;
+        addSignal({
+          symbol, side: "BUY", timeframe, entry,
+          sl: entry - atr * atrMult,
+          tp: entry + atr * atrMult * rrRatio,
+          rsi, atr, status: "OPEN",
+          time: new Date().toLocaleTimeString()
+        });
+        lastSignalEpoch[symbol] = epoch;
+      } else if (prevF >= prevS && currF < currS && rsi > 30) {
+        const entry = closed[len - 1].close;
+        addSignal({
+          symbol, side: "SELL", timeframe, entry,
+          sl: entry + atr * atrMult,
+          tp: entry - atr * atrMult * rrRatio,
+          rsi, atr, status: "OPEN",
+          time: new Date().toLocaleTimeString()
+        });
+        lastSignalEpoch[symbol] = epoch;
+      }
+    }
+
+    async function runScanCycle() {
+      if (!running || !ws || ws.readyState !== WebSocket.OPEN) return;
+      for (const sym of SYMBOLS) {
+        if (!running) break;
+        setStatus(`Scanning ${sym}...`);
+        try {
+          await scanSymbol(sym);
+        } catch (e) {
+          console.warn(sym, e.message);
+        }
+        await new Promise(r => setTimeout(r, 400));
+      }
+      if (running) setStatus(`Last scan: ${new Date().toLocaleTimeString()} (waiting 30s)`);
+    }
+
+    function connectAndStart() {
+      const { derivAppId, derivToken } = getConfig();
+      if (!derivAppId) {
+        showTab("settings");
+        showToast("Enter your Deriv App ID first.");
+        return;
+      }
+      saveSettings();
+      setWsBadge("Connecting...", "bg-amber-900 text-amber-300");
+      setStatus("Connecting to Deriv WebSocket...");
+
+      ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(derivAppId)}`);
+
+      ws.onopen = async () => {
+        setWsBadge("Connected", "bg-emerald-900 text-emerald-300");
+        if (derivToken) {
+          try { await wsRequest({ authorize: derivToken }); } catch (e) {
+            showToast("Token auth warning: " + e.message);
+          }
+        }
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ ping: 1 }));
+          }
+        }, 45000);
+        runScanCycle();
+        scanTimer = setInterval(runScanCycle, 30000);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.req_id && pendingReqs.has(data.req_id)) {
+            const p = pendingReqs.get(data.req_id);
+            pendingReqs.delete(data.req_id);
+            if (data.error) p.reject(new Error(data.error.message));
+            else p.resolve(data);
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {
+        setWsBadge("Error", "bg-rose-900 text-rose-300");
+        setStatus("WebSocket blocked or failed (check Wi-Fi/VPN).");
+      };
+
+      ws.onclose = () => {
+        clearInterval(pingTimer);
+        clearInterval(scanTimer);
+        if (running) {
+          setWsBadge("Disconnected", "bg-slate-800 text-slate-300");
+          setStatus("Connection closed.");
+          running = false;
+          document.getElementById("toggleBtn").textContent = "Start Scanner";
+          document.getElementById("toggleBtn").className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+        }
+      };
+    }
+
+    function toggleScanner() {
+      const btn = document.getElementById("toggleBtn");
+      if (!running) {
+        running = true;
+        btn.textContent = "Stop Scanner";
+        btn.className = "px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 font-semibold text-sm";
+        connectAndStart();
+      } else {
+        running = false;
+        btn.textContent = "Start Scanner";
+        btn.className = "px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm";
+        clearInterval(pingTimer);
+        clearInterval(scanTimer);
+        if (ws) ws.close();
+        setWsBadge("Stopped", "bg-slate-800 text-slate-300");
+        setStatus("Scanner stopped.");
+      }
+    }
+
+    loadSettings();
+  </script>
+</body>
+</html>
